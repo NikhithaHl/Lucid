@@ -1,6 +1,5 @@
-﻿import { useEffect, useState } from 'react'
-
-type TrustResponse = {
+﻿
+export type TrustResponse = {
   verdict: string
   label: string
   reasons: string[]
@@ -15,69 +14,31 @@ type TrustResponse = {
   disclaimer: string
 }
 
-export default function TrustPanel({ file }: { file: File | null }) {
-  const [data, setData] = useState<TrustResponse | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    const controller = new AbortController()
-
-    setData(null)
-    setError('')
-
-    if (!file) {
-      setLoading(false)
-      return () => controller.abort()
-    }
-
-    async function assess() {
-      setLoading(true)
-
-      try {
-        const form = new FormData()
-        form.append('file', file!)
-
-        const response = await fetch('/api/trust/assess', {
-          method: 'POST',
-          body: form,
-          signal: controller.signal
-        })
-
-        const result = await response.json()
-
-        if (!response.ok) {
-          throw new Error(result.detail || 'Trust assessment failed')
-        }
-
-        setData(result as TrustResponse)
-      } catch (e) {
-        if (!controller.signal.aborted) {
-          setError((e as Error).message)
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false)
-        }
-      }
-    }
-
-    assess()
-
-    return () => controller.abort()
-  }, [file])
-
+export default function TrustPanel({
+  data,
+  loading
+}: {
+  data: TrustResponse | null
+  loading: boolean
+}) {
   return (
     <div className="card">
       <h2>Trust Signals &amp; Reliability</h2>
 
-      {!file && <p>Upload an image to assess its reliability.</p>}
-      {loading && <p>Checking trust signals...</p>}
-      {error && <p className="err">{error}</p>}
+      {loading && <p>Calculating trust signals...</p>}
+
+      {!loading && !data && (
+        <p>Upload an image to view trust signals.</p>
+      )}
 
       {data && (
         <>
           <h3>{data.label}</h3>
+
+          <div className="row">
+            <span>Verdict</span>
+            <span>{data.verdict}</span>
+          </div>
 
           <div className="row">
             <span>Image quality</span>
@@ -98,7 +59,7 @@ export default function TrustPanel({ file }: { file: File | null }) {
           </div>
 
           <div className="row">
-            <span>Ensemble uncertainty (std)</span>
+            <span>Normalized entropy uncertainty</span>
             <span>
               {data.signals.uncertainty === null
                 ? 'Unavailable'
@@ -120,11 +81,14 @@ export default function TrustPanel({ file }: { file: File | null }) {
             <span>
               {data.signals.ood_flag === null
                 ? 'Unavailable'
-                : data.signals.ood_flag ? 'Flagged' : 'Not flagged'}
+                : data.signals.ood_flag
+                  ? 'Flagged'
+                  : 'Not flagged'}
             </span>
           </div>
 
           <h3>Artifact availability</h3>
+
           {Object.entries(data.artifacts).map(([name, available]) => (
             <div className="row" key={name}>
               <span>{name}</span>
@@ -133,6 +97,7 @@ export default function TrustPanel({ file }: { file: File | null }) {
           ))}
 
           <h3>Reasons</h3>
+
           <ul>
             {data.reasons.map((reason, index) => (
               <li key={index}>{reason}</li>

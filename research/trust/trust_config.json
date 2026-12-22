@@ -1,0 +1,7 @@
+{
+  "quality_low": 40,
+  "quality_caution": 60,
+  "uncertainty_caution": 0.15,
+  "status": "provisional_development_only",
+  "validated": false
+}

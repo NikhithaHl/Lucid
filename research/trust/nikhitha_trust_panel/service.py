@@ -207,3 +207,116 @@ def _metadata_compatible(artifact_metadata, expected_metadata):
             return False
 
     return True
+
+def assess_prediction(img, logits=None, features=None):
+    """Calculate available live trust signals from one classifier prediction."""
+    import numpy as np
+    from app.config import settings
+    from app.services.imaging import quality
+    from app.services.trust_service import calculate_uncertainty
+    from .calibration import load_temperature, calibrate_logits
+    from .ood_detector import load_ood_artifact, predict_ood
+
+    signals = {
+        "quality_score": None,
+        "calibrated_confidence": None,
+        "uncertainty": None,
+        "ood_score": None,
+        "ood_flag": None,
+    }
+
+    artifacts = {
+        "temperature": False,
+        "ensemble": False,
+        "ood": False,
+    }
+
+    errors = []
+
+    config, config_error = _load_config()
+    if config_error:
+        errors.append(config_error)
+
+    try:
+        result = quality(img)
+        score = result.get("score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool) and 0 <= score <= 100:
+            signals["quality_score"] = float(score)
+        else:
+            errors.append("Image quality score is invalid")
+    except Exception:
+        log.exception("Image quality calculation failed")
+        errors.append("Image quality calculation failed")
+
+    if logits is None or features is None:
+        errors.append("Live model logits or features are unavailable")
+        return _unavailable(signals, artifacts, config, errors)
+
+    model_path = Path(settings.model_path)
+    fingerprint = _checkpoint_hash(model_path)
+
+    expected_hash = (
+        "040dca03ae91682de538f824339264162afbc741423265b6452a66081997a510"
+    )
+    expected_metadata = {
+        "checkpoint_sha256": expected_hash,
+        "splits_sha256": (
+            "196dbf0407a6a3f6b61921ff5ffe25cfa4b4b2c3577cf0111ac0cf92d1fb3f49"
+        ),
+        "preprocessing_version": "1.0",
+    }
+
+    if fingerprint != expected_hash:
+        errors.append("Live model checkpoint does not match the approved baseline")
+        return _unavailable(signals, artifacts, config, errors)
+
+    # Temperature scaling uses raw classifier logits.
+    try:
+        temperature, metadata = load_temperature()
+        probabilities = calibrate_logits(logits, temperature)[0]
+
+        if not _valid_probabilities(probabilities):
+            raise ValueError("Calibrated probabilities are invalid")
+
+        signals["calibrated_confidence"] = float(np.max(probabilities))
+
+        class_probabilities = {
+            "NORMAL": float(probabilities[0]),
+            "PNEUMONIA": float(probabilities[1]),
+        }
+        uncertainty_result = calculate_uncertainty(class_probabilities)
+        signals["uncertainty"] = uncertainty_result["uncertainty"]
+        artifacts["temperature"] = True
+
+        if not metadata.get("split_hash_verified") or not metadata.get(
+            "preprocessing_version_verified"
+        ):
+            errors.append(
+                "Calibration artifact has incomplete split and preprocessing metadata"
+            )
+    except Exception as exc:
+        log.exception("Temperature calibration failed")
+        errors.append(f"Temperature calibration unavailable: {type(exc).__name__}")
+
+    # OOD detection uses the captured 512-dimensional feature vector.
+    try:
+        params = load_ood_artifact(
+            ARTIFACT_DIR / "ood.npz",
+            expected_metadata,
+        )
+        feature_array = np.asarray(features, dtype=np.float64).reshape(1, -1)
+        result = predict_ood(feature_array, params)[0]
+
+        signals["ood_score"] = float(result["ood_score"])
+        signals["ood_flag"] = bool(result["ood_flag"])
+        artifacts["ood"] = True
+    except Exception as exc:
+        log.exception("OOD assessment failed")
+        errors.append(f"OOD assessment unavailable: {type(exc).__name__}")
+
+    # Ensemble aggregation and final evaluation are not yet verified.
+    errors.append(
+        "Ensemble aggregation and final evaluation have not been verified"
+    )
+
+    return _unavailable(signals, artifacts, config, errors)
